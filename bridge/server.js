@@ -1,10 +1,25 @@
 import http from 'node:http';
-import { URL } from 'node:url';
+import fs from 'node:fs';
+import path from 'node:path';
+import { URL, fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { getLocalLanIp, getAllLocalLanIps } from './network.js';
 import { discoverSonosTopology, probeSonosSpeaker } from './sonos-discovery.js';
 import * as sonos from './sonos-upnp.js';
 import { AudioStreamPipeline, QUALITY_PRESETS } from './audio-pipeline.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const LOG_FILE = path.join(__dirname, 'bridge.log');
+
+function logLine(msg) {
+  const line = `[${new Date().toISOString()}] ${msg}`;
+  console.log(msg);
+  try {
+    fs.appendFileSync(LOG_FILE, `${line}\n`, 'utf8');
+  } catch {
+    // ignore disk log errors
+  }
+}
 
 export const DEFAULT_PORT = Number(process.env.CAST_SONOS_PORT || 41900);
 
@@ -239,7 +254,7 @@ export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {
         const lanIp = getLocalLanIp(state.targetGroup?.coordinatorIp);
         return sendJson(res, 200, {
           ok: true,
-          version: '1.1.0',
+          version: '1.1.1',
           lanIp,
           allLanIps: getAllLocalLanIps(),
           port: server.address()?.port || port,
@@ -362,11 +377,10 @@ export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {
         });
 
         state.streamRequestedAt = Date.now();
-        await sonos.setAvTransportUri(coordinatorIp, sonosUri, didl);
-        await sonos.play(coordinatorIp);
+        await sonos.takeoverAndPlay(coordinatorIp, sonosUri, didl);
 
         state.casting = true;
-        console.log(`[Bridge] Casting "${state.metadata.title}" -> ${state.targetGroup.name} (${coordinatorIp}) [${preset.label}]`);
+        logLine(`[Bridge] Casting "${state.metadata.title}" -> ${state.targetGroup.name} (${coordinatorIp}) [${preset.label}]`);
 
         return sendJson(res, 200, {
           ok: true,
@@ -476,10 +490,17 @@ export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {
   });
 
   wss.on('connection', (ws) => {
-    console.log('[Bridge] Firefox audio WebSocket connected');
+    logLine('[Bridge] Firefox audio WebSocket connected');
+    ws.on('error', (err) => {
+      logLine(`[Bridge] WebSocket error: ${err.message}`);
+    });
     ws.on('message', (data, isBinary) => {
       if (isBinary) {
-        pipeline.ingestPcm(data);
+        try {
+          pipeline.ingestPcm(data);
+        } catch (err) {
+          logLine(`[Bridge] PCM ingest error: ${err.message}`);
+        }
         return;
       }
 
@@ -542,6 +563,13 @@ export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {
 // Run directly when executed via `node bridge/server.js`
 const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/').split('/').pop());
 if (isMain && !process.env.CAST_SONOS_NO_AUTOSTART) {
+  process.on('uncaughtException', (err) => {
+    logLine(`[Bridge] Uncaught exception (recovered): ${err?.stack || err}`);
+  });
+  process.on('unhandledRejection', (reason) => {
+    logLine(`[Bridge] Unhandled rejection (recovered): ${reason?.stack || reason}`);
+  });
+
   const bridge = createBridgeServer();
   bridge.start().catch((err) => {
     if (err.code === 'EADDRINUSE') {

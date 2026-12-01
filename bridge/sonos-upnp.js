@@ -156,6 +156,61 @@ export async function stop(ip) {
   );
 }
 
+/**
+ * Terminates active third-party Direct Control sessions (Spotify Connect `x-sonos-vli:`,
+ * AirPlay, Apple Music direct control) so UPnP SetAVTransportURI can cleanly take over.
+ */
+export async function endDirectControlSession(ip) {
+  return sendSoapAction(
+    ip,
+    '/MediaRenderer/AVTransport/Control',
+    'urn:schemas-upnp-org:service:AVTransport:1',
+    'EndDirectControlSession',
+    {
+      InstanceID: 0,
+    }
+  );
+}
+
+export async function getMediaInfo(ip) {
+  const xml = await sendSoapAction(
+    ip,
+    '/MediaRenderer/AVTransport/Control',
+    'urn:schemas-upnp-org:service:AVTransport:1',
+    'GetMediaInfo',
+    { InstanceID: 0 }
+  );
+  return {
+    currentUri: extractTag(xml, 'CurrentURI') || '',
+    currentUriMetaData: extractTag(xml, 'CurrentURIMetaData') || '',
+  };
+}
+
+/**
+ * Cleanly takes playback control from Spotify Connect / AirPlay / other active sessions
+ * and starts our stream with one automatic retry on transient UPnP 701/800 errors.
+ */
+export async function takeoverAndPlay(ip, streamUri, metadataXml = '') {
+  // Always release any active Spotify Connect / AirPlay direct control session first
+  await endDirectControlSession(ip).catch(() => {});
+  await stop(ip).catch(() => {});
+  await new Promise((r) => setTimeout(r, 180));
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await setAvTransportUri(ip, streamUri, metadataXml);
+      await play(ip);
+      return;
+    } catch (err) {
+      if (attempt === 2) throw err;
+      // Retry once after releasing direct control + short settle delay
+      await endDirectControlSession(ip).catch(() => {});
+      await stop(ip).catch(() => {});
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
+}
+
 export async function getTransportInfo(ip) {
   const xml = await sendSoapAction(
     ip,

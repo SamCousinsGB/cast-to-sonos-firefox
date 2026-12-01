@@ -292,32 +292,6 @@ export class AudioStreamPipeline {
       bytesSent: 0,
     };
 
-    if (!this.firstClientConnectedAt) {
-      this.firstClientConnectedAt = client.connectedAt;
-    }
-
-    if (clientFormat === 'wav') {
-      const wavHeader = buildStreamingWavHeader(this.sampleRate, 2, 16);
-      res.write(wavHeader);
-      client.bytesSent += wavHeader.length;
-    } else {
-      // Prime Sonos decoder immediately so playback begins quickly without stalling
-      if (this.ringMp3Prime.length > 0) {
-        for (const frame of this.ringMp3Prime) {
-          res.write(frame);
-          client.bytesSent += frame.length;
-        }
-      } else {
-        // Send 6 silent MP3 frames (~150ms) immediately
-        const silentPcm = Buffer.alloc(MP3_BLOCK_SIZE * 4 * 6);
-        this.clients.add(client);
-        this.emitSilentChunk(silentPcm, client);
-      }
-    }
-
-    this.clients.add(client);
-    this.ensureKeepAliveLoop();
-
     const cleanup = () => {
       this.clients.delete(client);
       if (this.clients.size === 0) {
@@ -326,9 +300,40 @@ export class AudioStreamPipeline {
       }
     };
 
+    // Attach close/error listeners BEFORE writing so fast Sonos probe disconnects never throw EPIPE/ECONNRESET
     res.on('close', cleanup);
     res.on('error', cleanup);
 
+    if (!this.firstClientConnectedAt) {
+      this.firstClientConnectedAt = client.connectedAt;
+    }
+
+    try {
+      if (clientFormat === 'wav') {
+        const wavHeader = buildStreamingWavHeader(this.sampleRate, 2, 16);
+        res.write(wavHeader);
+        client.bytesSent += wavHeader.length;
+      } else {
+        // Prime Sonos decoder immediately so playback begins quickly without stalling
+        if (this.ringMp3Prime.length > 0) {
+          for (const frame of this.ringMp3Prime) {
+            res.write(frame);
+            client.bytesSent += frame.length;
+          }
+        } else {
+          // Send 6 silent MP3 frames (~150ms) immediately
+          const silentPcm = Buffer.alloc(MP3_BLOCK_SIZE * 4 * 6);
+          this.clients.add(client);
+          this.emitSilentChunk(silentPcm, client);
+        }
+      }
+    } catch {
+      cleanup();
+      return client;
+    }
+
+    this.clients.add(client);
+    this.ensureKeepAliveLoop();
     return client;
   }
 
@@ -377,13 +382,17 @@ export class AudioStreamPipeline {
     const silentPcm = Buffer.alloc(MP3_BLOCK_SIZE * 4 * 2);
 
     this.keepAliveTimer = setInterval(() => {
-      if (this.clients.size === 0) {
-        this.stopKeepAliveLoop();
-        return;
-      }
-      const idleMs = Date.now() - this.lastPcmAt;
-      if (idleMs > 450) {
-        this.emitSilentChunk(silentPcm);
+      try {
+        if (this.clients.size === 0) {
+          this.stopKeepAliveLoop();
+          return;
+        }
+        const idleMs = Date.now() - this.lastPcmAt;
+        if (idleMs > 450) {
+          this.emitSilentChunk(silentPcm);
+        }
+      } catch {
+        // never crash bridge on transient client write errors
       }
     }, Math.max(25, intervalMs));
   }

@@ -5,3 +5,4 @@ bridge/cast_to_sonos_firefox.json
 .DS_Store
 Thumbs.db
 *.log
+bridge/bridge.log
