@@ -11,19 +11,17 @@ export const DEFAULT_PORT = Number(process.env.CAST_SONOS_PORT || 41900);
 // Minimal built-in SVG artwork served to Sonos when a tab has no thumbnail/og:image
 const DEFAULT_ARTWORK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#111318"/>
-      <stop offset="100%" stop-color="#221933"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#ff7139"/>
-      <stop offset="100%" stop-color="#ff2e63"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1c1c20"/>
+      <stop offset="100%" stop-color="#0b0b0d"/>
     </linearGradient>
   </defs>
   <rect width="512" height="512" rx="96" fill="url(#bg)"/>
-  <circle cx="256" cy="256" r="140" fill="none" stroke="url(#accent)" stroke-width="24" opacity="0.25"/>
-  <circle cx="256" cy="256" r="92" fill="none" stroke="url(#accent)" stroke-width="24" opacity="0.55"/>
-  <circle cx="256" cy="256" r="44" fill="url(#accent)"/>
+  <path d="M144 344 A 168 168 0 0 1 368 344" fill="none" stroke="#f5f5f7" stroke-opacity="0.24" stroke-width="30" stroke-linecap="round"/>
+  <path d="M184 304 A 112 112 0 0 1 328 304" fill="none" stroke="#f5f5f7" stroke-opacity="0.62" stroke-width="30" stroke-linecap="round"/>
+  <path d="M220 264 A 56 56 0 0 1 292 264" fill="none" stroke="#f5f5f7" stroke-width="30" stroke-linecap="round"/>
+  <circle cx="256" cy="176" r="24" fill="#f5f5f7"/>
+  <polygon points="256,316 296,380 216,380" fill="#f5f5f7"/>
 </svg>`;
 
 export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {}) {
@@ -241,7 +239,7 @@ export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {
         const lanIp = getLocalLanIp(state.targetGroup?.coordinatorIp);
         return sendJson(res, 200, {
           ok: true,
-          version: '1.0.0',
+          version: '1.1.0',
           lanIp,
           allLanIps: getAllLocalLanIps(),
           port: server.address()?.port || port,

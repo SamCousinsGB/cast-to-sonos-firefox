@@ -1,35 +1,45 @@
 const $ = (id) => document.getElementById(id);
 
+const QUALITY_INFO = {
+  mono: { short: 'Mono · 96k', desc: '96 kbps MP3 · Lowest bandwidth & latency' },
+  stereo: { short: 'Stereo · 192k', desc: '192 kbps MP3 · Balanced stereo' },
+  hifi: { short: 'Hi-Fi · 320k', desc: '320 kbps MP3 · Crisp studio stereo' },
+  lossless: { short: 'Lossless · WAV', desc: '1411 kbps WAV PCM · Uncompressed 44.1 kHz' },
+};
+
 const ui = {
-  app: $('app'),
-  statusPill: $('statusPill'),
-  statusText: $('statusText'),
+  mainView: $('mainView'),
+  settingsView: $('settingsView'),
+  liveDot: $('liveDot'),
   refreshBtn: $('refreshBtn'),
-  optionsBtn: $('optionsBtn'),
+  settingsBtn: $('settingsBtn'),
+  backBtn: $('backBtn'),
   tabArtwork: $('tabArtwork'),
-  liveBadge: $('liveBadge'),
+  eqOverlay: $('eqOverlay'),
+  eqBar1: $('eqBar1'),
+  eqBar2: $('eqBar2'),
+  eqBar3: $('eqBar3'),
   tabTitle: $('tabTitle'),
   tabArtist: $('tabArtist'),
-  vuMeter: $('vuMeter'),
-  vuLeft: $('vuLeft'),
-  vuRight: $('vuRight'),
+  switchTabBtn: $('switchTabBtn'),
+  playPauseBtn: $('playPauseBtn'),
+  playPauseIcon: $('playPauseIcon'),
   alertBanner: $('alertBanner'),
   offlineCard: $('offlineCard'),
   retryBridgeBtn: $('retryBridgeBtn'),
   mainControls: $('mainControls'),
-  toggleManualIpBtn: $('toggleManualIpBtn'),
-  manualIpForm: $('manualIpForm'),
-  manualIpInput: $('manualIpInput'),
   deviceList: $('deviceList'),
-  qualityGrid: $('qualityGrid'),
   castBtn: $('castBtn'),
   castBtnLabel: $('castBtnLabel'),
-  playPauseBtn: $('playPauseBtn'),
-  playPauseIcon: $('playPauseIcon'),
-  switchTabBtn: $('switchTabBtn'),
   sonosMuteBtn: $('sonosMuteBtn'),
+  volIcon: $('volIcon'),
+  volFill: $('volFill'),
   volumeSlider: $('volumeSlider'),
   volumeValue: $('volumeValue'),
+  // Settings Sheet
+  settingsQualityCaption: $('settingsQualityCaption'),
+  qualityGrid: $('qualityGrid'),
+  qualityDesc: $('qualityDesc'),
   localMuteToggle: $('localMuteToggle'),
   frameSyncToggle: $('frameSyncToggle'),
   syncControls: $('syncControls'),
@@ -37,6 +47,13 @@ const ui = {
   syncDelayValue: $('syncDelayValue'),
   measuredLatencyLabel: $('measuredLatencyLabel'),
   autoSyncBtn: $('autoSyncBtn'),
+  dynamicColorsToggle: $('dynamicColorsToggle'),
+  bridgeMetaLabel: $('bridgeMetaLabel'),
+  bridgePortInput: $('bridgePortInput'),
+  manualIpForm: $('manualIpForm'),
+  manualIpInput: $('manualIpInput'),
+  manualIpList: $('manualIpList'),
+  resetBtn: $('resetBtn'),
 };
 
 let activeTab = null;
@@ -48,6 +65,7 @@ let selectedQuality = 'hifi';
 let sonosMuted = false;
 let levelTimer = null;
 let volumeDebounce = null;
+let portDebounce = null;
 
 function showAlert(message, isError = false) {
   if (!message) {
@@ -72,33 +90,98 @@ function parseRgb(color) {
   return null;
 }
 
-function applyAccentColor(color) {
-  if (!color || extState?.settings?.dynamicColors === false) return;
+function applyAmbientGlow(color) {
+  if (extState?.settings?.dynamicColors === false) {
+    document.documentElement.style.setProperty('--glow', 'rgba(255, 255, 255, 0.05)');
+    return;
+  }
   const rgb = parseRgb(color);
   if (!rgb) return;
   const [r, g, b] = rgb;
-  // Reject near-white, near-black, or low-saturation grays so contrast stays sharp
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
   const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
   const sat = max > 0 ? (max - min) / max : 0;
-  if (luma > 210 || luma < 45 || sat < 0.22) return;
-
-  document.documentElement.style.setProperty('--accent', `rgb(${r}, ${g}, ${b})`);
-  document.documentElement.style.setProperty('--accent-soft', `rgba(${r}, ${g}, ${b}, 0.22)`);
+  if (luma > 215 || luma < 40 || sat < 0.2) {
+    document.documentElement.style.setProperty('--glow', 'rgba(255, 255, 255, 0.06)');
+    return;
+  }
+  document.documentElement.style.setProperty('--glow', `rgba(${r}, ${g}, ${b}, 0.22)`);
 }
 
-function updateStatusPill() {
-  ui.statusPill.classList.remove('status-checking', 'status-ready', 'status-live', 'status-offline');
-  if (!extState?.bridgeConnected) {
-    ui.statusPill.classList.add('status-offline');
-    ui.statusText.textContent = 'Bridge Offline';
-  } else if (extState.casting) {
-    ui.statusPill.classList.add('status-live');
-    ui.statusText.textContent = extState.paused ? 'Paused' : 'Casting';
+function createSvgElement(tag, attrs = {}) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+function makeSpeakerSvg() {
+  const svg = createSvgElement('svg', {
+    viewBox: '0 0 24 24',
+    width: 15,
+    height: 15,
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': 1.8,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  });
+  svg.append(
+    createSvgElement('rect', { x: 5, y: 2, width: 14, height: 20, rx: 3 }),
+    createSvgElement('circle', { cx: 12, cy: 14, r: 3.5 }),
+    createSvgElement('line', { x1: 12, y1: 6.5, x2: 12.01, y2: 6.5 })
+  );
+  return svg;
+}
+
+function makeCheckSvg() {
+  const svg = createSvgElement('svg', {
+    viewBox: '0 0 24 24',
+    width: 11,
+    height: 11,
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': 3,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  });
+  svg.append(createSvgElement('polyline', { points: '20 6 9 17 4 12' }));
+  return svg;
+}
+
+function setPlayPauseIcon(isPaused) {
+  ui.playPauseIcon.replaceChildren();
+  if (isPaused) {
+    ui.playPauseIcon.appendChild(createSvgElement('polygon', { points: '7 4 20 12 7 20 7 4' }));
   } else {
-    ui.statusPill.classList.add('status-ready');
-    ui.statusText.textContent = 'Ready';
+    ui.playPauseIcon.append(
+      createSvgElement('rect', { x: 6, y: 4, width: 4, height: 16, rx: 1.2 }),
+      createSvgElement('rect', { x: 14, y: 4, width: 4, height: 16, rx: 1.2 })
+    );
+  }
+}
+
+function setVolumeBar(vol, muted) {
+  const clamped = Math.max(0, Math.min(100, Math.round(Number(vol) || 0)));
+  ui.volumeSlider.value = String(clamped);
+  ui.volFill.style.width = `${muted ? 0 : clamped}%`;
+  ui.volumeValue.textContent = muted ? 'Muted' : `${clamped}%`;
+  ui.sonosMuteBtn.classList.toggle('muted', Boolean(muted));
+
+  ui.volIcon.replaceChildren();
+  ui.volIcon.appendChild(createSvgElement('polygon', { points: '11 5 6 9 2 9 2 15 6 15 11 19 11 5' }));
+  if (muted || clamped === 0) {
+    ui.volIcon.append(
+      createSvgElement('line', { x1: 22, y1: 9, x2: 16, y2: 15 }),
+      createSvgElement('line', { x1: 16, y1: 9, x2: 22, y2: 15 })
+    );
+  } else {
+    ui.volIcon.appendChild(createSvgElement('path', { d: 'M15.54 8.46a5 5 0 0 1 0 7.07' }));
+    if (clamped > 45) {
+      ui.volIcon.appendChild(createSvgElement('path', { d: 'M19.07 4.93a10 10 0 0 1 0 14.14' }));
+    }
   }
 }
 
@@ -106,7 +189,7 @@ function renderMetadata() {
   const meta = extState?.casting && extState.metadata ? extState.metadata : tabMeta;
   if (!meta) return;
 
-  ui.tabTitle.textContent = meta.title || activeTab?.title || 'Current Firefox Tab';
+  ui.tabTitle.textContent = meta.title || activeTab?.title || 'Current Tab';
   ui.tabArtist.textContent = meta.artist || 'Firefox';
 
   if (meta.artworkUrl) {
@@ -118,17 +201,32 @@ function renderMetadata() {
     ui.tabArtwork.src = '../icons/icon.svg';
   }
 
-  if (meta.accentColor) {
-    applyAccentColor(meta.accentColor);
-  }
+  applyAmbientGlow(meta.accentColor || tabMeta?.accentColor);
 
-  if (meta.restricted) {
-    showAlert('Browser internal pages cannot be captured. Switch to a media tab like YouTube or Twitch.');
+  if (meta.restricted && !extState?.casting) {
+    showAlert('Switch to a media tab like YouTube or Twitch to cast.');
   } else if (meta.drmDetected || extState?.drmDetected) {
-    showAlert('Protected DRM (Widevine) media detected. Firefox blocks audio capture on DRM-encrypted streams.');
+    showAlert('DRM-protected media cannot be captured in Firefox.');
   } else if (!extState?.lastError) {
     showAlert('');
   }
+}
+
+function getSelectedGroup() {
+  return devices.find((d) => d.id === selectedGroupId) || devices[0] || null;
+}
+
+function syncVolumeFromGroup(group) {
+  if (!group) return;
+  const isCastingHere = extState?.casting && extState.targetGroup?.coordinatorIp === group.coordinatorIp;
+  const vol =
+    isCastingHere && typeof extState?.liveVolume === 'number'
+      ? extState.liveVolume
+      : typeof group.volume === 'number'
+        ? group.volume
+        : 30;
+  sonosMuted = isCastingHere && typeof extState?.liveMuted === 'boolean' ? extState.liveMuted : Boolean(group.muted);
+  setVolumeBar(vol, sonosMuted);
 }
 
 function renderDevices() {
@@ -137,13 +235,12 @@ function renderDevices() {
   if (devices.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
-    empty.textContent = 'No Sonos speakers found automatically. Make sure you are on the same Wi-Fi or click "+ Manual IP".';
+    empty.textContent = 'No Sonos speakers found. Add a speaker IP in Settings if on another VLAN.';
     ui.deviceList.appendChild(empty);
-    ui.castBtn.disabled = !extState?.casting;
+    updateActionButtons();
     return;
   }
 
-  // Keep current target selected if casting, else restore last chosen speaker, else default to first
   if (extState?.casting && extState.targetGroup) {
     selectedGroupId = extState.targetGroup.id;
   } else if (!selectedGroupId || !devices.some((d) => d.id === selectedGroupId)) {
@@ -156,37 +253,38 @@ function renderDevices() {
     const isCastingHere = extState?.casting && extState.targetGroup?.coordinatorIp === group.coordinatorIp;
 
     const btn = document.createElement('button');
-    btn.className = `device-item${isSelected ? ' selected' : ''}`;
+    btn.className = `speaker-row${isSelected ? ' selected' : ''}${isCastingHere ? ' live' : ''}`;
     btn.type = 'button';
 
-    const roomNames = group.members.map((m) => m.name).join(', ');
-    const infoEl = document.createElement('div');
-    infoEl.className = 'device-info';
+    const glyph = document.createElement('span');
+    glyph.className = 'speaker-glyph';
+    glyph.appendChild(makeSpeakerSvg());
+
+    const textWrap = document.createElement('div');
+    textWrap.className = 'speaker-text';
 
     const nameEl = document.createElement('div');
-    nameEl.className = 'device-name';
+    nameEl.className = 'speaker-name';
     nameEl.textContent = group.name;
+    textWrap.appendChild(nameEl);
 
-    const subEl = document.createElement('div');
-    subEl.className = 'device-sub';
-    subEl.textContent =
-      group.members.length > 1 ? `${roomNames} · ${group.coordinatorIp}` : group.coordinatorIp;
+    if (isCastingHere) {
+      const subEl = document.createElement('div');
+      subEl.className = 'speaker-sub';
+      subEl.textContent = extState.paused ? 'Paused' : 'Playing from Firefox';
+      textWrap.appendChild(subEl);
+    } else if (group.members.length > 1) {
+      const subEl = document.createElement('div');
+      subEl.className = 'speaker-sub';
+      subEl.textContent = group.members.map((m) => m.name).join(' · ');
+      textWrap.appendChild(subEl);
+    }
 
-    infoEl.append(nameEl, subEl);
+    const check = document.createElement('span');
+    check.className = 'speaker-check';
+    check.appendChild(makeCheckSvg());
 
-    const badgeEl = document.createElement('span');
-    badgeEl.className = 'device-badge';
-    const displayVol =
-      isCastingHere && typeof extState?.liveVolume === 'number'
-        ? extState.liveVolume
-        : group.volume ?? 30;
-    badgeEl.textContent = isCastingHere
-      ? 'LIVE'
-      : group.members.length > 1
-        ? `${group.members.length} rooms`
-        : `${displayVol}%`;
-
-    btn.append(infoEl, badgeEl);
+    btn.append(glyph, textWrap, check);
 
     btn.addEventListener('click', () => {
       selectedGroupId = group.id;
@@ -204,51 +302,6 @@ function renderDevices() {
   updateActionButtons();
 }
 
-function getSelectedGroup() {
-  return devices.find((d) => d.id === selectedGroupId) || devices[0] || null;
-}
-
-function syncVolumeFromGroup(group) {
-  if (!group) return;
-  const isCastingHere = extState?.casting && extState.targetGroup?.coordinatorIp === group.coordinatorIp;
-  const vol =
-    isCastingHere && typeof extState?.liveVolume === 'number'
-      ? extState.liveVolume
-      : typeof group.volume === 'number'
-        ? group.volume
-        : 30;
-  ui.volumeSlider.value = String(vol);
-  ui.volumeValue.textContent = `${vol}%`;
-  sonosMuted = isCastingHere && typeof extState?.liveMuted === 'boolean' ? extState.liveMuted : Boolean(group.muted);
-  ui.sonosMuteBtn.style.color = sonosMuted ? '#fb7185' : '';
-}
-
-function updateQualityUI() {
-  for (const pill of ui.qualityGrid.querySelectorAll('.quality-pill')) {
-    pill.classList.toggle('active', pill.dataset.quality === selectedQuality);
-  }
-}
-
-function setPlayPauseIcon(isPaused) {
-  const ns = 'http://www.w3.org/2000/svg';
-  ui.playPauseIcon.replaceChildren();
-  if (isPaused) {
-    const poly = document.createElementNS(ns, 'polygon');
-    poly.setAttribute('points', '6 4 20 12 6 20 6 4');
-    ui.playPauseIcon.appendChild(poly);
-  } else {
-    for (const x of ['6', '14']) {
-      const rect = document.createElementNS(ns, 'rect');
-      rect.setAttribute('x', x);
-      rect.setAttribute('y', '4');
-      rect.setAttribute('width', '4');
-      rect.setAttribute('height', '16');
-      rect.setAttribute('rx', '1');
-      ui.playPauseIcon.appendChild(rect);
-    }
-  }
-}
-
 function updateActionButtons() {
   const isCasting = Boolean(extState?.casting);
   const hasDevice = Boolean(getSelectedGroup());
@@ -256,61 +309,114 @@ function updateActionButtons() {
   const castingDifferentTab =
     isCasting && activeTab && extState.tabId !== null && extState.tabId !== activeTab.id && !isRestricted;
 
-  ui.liveBadge.classList.toggle('hidden', !isCasting);
-  ui.vuMeter.classList.toggle('hidden', !isCasting);
+  ui.liveDot.classList.toggle('hidden', !isCasting || Boolean(extState?.paused));
+  ui.eqOverlay.classList.toggle('hidden', !isCasting || Boolean(extState?.paused));
   ui.playPauseBtn.classList.toggle('hidden', !isCasting);
   ui.switchTabBtn.classList.toggle('hidden', !castingDifferentTab);
 
   if (isCasting) {
-    ui.castBtn.classList.remove('btn-primary');
-    ui.castBtn.classList.add('btn-danger');
+    ui.castBtn.classList.remove('pill-primary');
+    ui.castBtn.classList.add('pill-stop');
     ui.castBtn.disabled = false;
-    ui.castBtnLabel.textContent = `Stop Casting (${extState.targetGroup?.name || 'Sonos'})`;
+    ui.castBtnLabel.textContent = 'Stop Casting';
     setPlayPauseIcon(Boolean(extState.paused));
   } else {
-    ui.castBtn.classList.remove('btn-danger');
-    ui.castBtn.classList.add('btn-primary');
+    ui.castBtn.classList.remove('pill-stop');
+    ui.castBtn.classList.add('pill-primary');
     ui.castBtn.disabled = !hasDevice || isRestricted;
     const target = getSelectedGroup();
-    ui.castBtnLabel.textContent = target ? `Cast Tab to ${target.name}` : 'Select a Sonos Speaker';
+    ui.castBtnLabel.textContent = target ? `Cast to ${target.name}` : 'No Speaker Selected';
   }
 }
 
-function updateSyncUI() {
-  const enabled = Boolean(extState?.frameSyncEnabled);
-  const delayMs = Number(extState?.frameSyncDelayMs ?? 2100);
-  const estMs = Number(extState?.estimatedLatencyMs ?? 2100);
+function updateSettingsUI() {
+  const info = QUALITY_INFO[selectedQuality] || QUALITY_INFO.hifi;
+  ui.settingsQualityCaption.textContent = info.short;
+  ui.qualityDesc.textContent = info.desc;
 
-  ui.frameSyncToggle.checked = enabled;
-  ui.syncControls.classList.toggle('hidden', !enabled);
+  for (const btn of ui.qualityGrid.querySelectorAll('.seg-btn')) {
+    btn.classList.toggle('active', btn.dataset.quality === selectedQuality);
+  }
+
+  ui.localMuteToggle.checked = extState?.muteLocalTab !== false;
+  ui.dynamicColorsToggle.checked = extState?.settings?.dynamicColors !== false;
+
+  const syncOn = Boolean(extState?.frameSyncEnabled);
+  const delayMs = Number(extState?.frameSyncDelayMs ?? 2100);
+  const estMs = Number(extState?.estimatedLatencyMs ?? 2000);
+  ui.frameSyncToggle.checked = syncOn;
+  ui.syncControls.classList.toggle('hidden', !syncOn);
   ui.syncDelaySlider.value = String(delayMs);
   ui.syncDelayValue.textContent = `${(delayMs / 1000).toFixed(2)}s`;
-  ui.measuredLatencyLabel.textContent = `Estimated Sonos buffer: ${(estMs / 1000).toFixed(2)}s`;
+  ui.measuredLatencyLabel.textContent = `Estimated buffer: ${(estMs / 1000).toFixed(2)}s`;
+
+  ui.bridgePortInput.value = String(extState?.settings?.bridgePort || 41900);
+  if (extState?.bridgeConnected) {
+    const lan = extState.bridgeInfo?.lanIp || '127.0.0.1';
+    ui.bridgeMetaLabel.textContent = `Connected · ${lan}`;
+  } else {
+    ui.bridgeMetaLabel.textContent = 'Offline';
+  }
+
+  renderManualIps(extState?.settings?.manualIps || []);
+}
+
+function renderManualIps(ips) {
+  ui.manualIpList.replaceChildren();
+  for (const ip of ips) {
+    const row = document.createElement('div');
+    row.className = 'saved-ip-row';
+    const text = document.createElement('span');
+    text.textContent = ip;
+    const remove = document.createElement('button');
+    remove.className = 'link-btn danger-link';
+    remove.type = 'button';
+    remove.textContent = 'Remove';
+    remove.addEventListener('click', async () => {
+      await browser.runtime.sendMessage({ action: 'remove_manual_ip', ip });
+      await loadAll(true);
+    });
+    row.append(text, remove);
+    ui.manualIpList.appendChild(row);
+  }
 }
 
 function startLevelPolling() {
   if (levelTimer) clearInterval(levelTimer);
   levelTimer = setInterval(async () => {
-    if (!extState?.casting) return;
+    if (!extState?.casting || extState?.paused) return;
     try {
       const res = await browser.runtime.sendMessage({ action: 'get_levels' });
       if (!res) return;
-      ui.vuLeft.style.width = `${Math.round((res.levels?.left || 0) * 100)}%`;
-      ui.vuRight.style.width = `${Math.round((res.levels?.right || 0) * 100)}%`;
+      const l = res.levels?.left || 0;
+      const r = res.levels?.right || 0;
+      const mid = (l + r) * 0.55;
+      ui.eqBar1.style.height = `${Math.max(18, Math.round(l * 100))}%`;
+      ui.eqBar2.style.height = `${Math.max(22, Math.round(mid * 100))}%`;
+      ui.eqBar3.style.height = `${Math.max(18, Math.round(r * 100))}%`;
       if (res.estimatedLatencyMs) {
         extState.estimatedLatencyMs = res.estimatedLatencyMs;
-        ui.measuredLatencyLabel.textContent = `Estimated Sonos buffer: ${(res.estimatedLatencyMs / 1000).toFixed(2)}s`;
+        ui.measuredLatencyLabel.textContent = `Estimated buffer: ${(res.estimatedLatencyMs / 1000).toFixed(2)}s`;
       }
       if (res.drmDetected) {
-        showAlert('Protected DRM (Widevine) media detected. Firefox blocks audio capture on DRM-encrypted streams.');
+        showAlert('DRM-protected media cannot be captured in Firefox.');
       }
     } catch {
-      // popup closing
+      // popup closed
     }
   }, 110);
 }
 
+function openSettingsSheet(show) {
+  ui.mainView.classList.toggle('hidden', show);
+  ui.settingsView.classList.toggle('hidden', !show);
+  ui.settingsView.setAttribute('aria-hidden', String(!show));
+  if (show) updateSettingsUI();
+}
+
 async function loadAll(refreshDevices = false) {
+  if (refreshDevices) ui.refreshBtn.classList.add('spinning');
+
   const tabs = await browser.tabs.query({ active: true, currentWindow: true });
   activeTab = tabs[0] || null;
 
@@ -322,23 +428,20 @@ async function loadAll(refreshDevices = false) {
   extState = stateRes;
   tabMeta = metaRes;
   selectedQuality = extState?.quality || extState?.settings?.quality || 'hifi';
-  ui.localMuteToggle.checked = extState?.muteLocalTab !== false;
 
-  updateStatusPill();
   renderMetadata();
-  updateQualityUI();
-  updateSyncUI();
+  updateSettingsUI();
 
   if (!extState?.bridgeConnected) {
     ui.offlineCard.classList.remove('hidden');
     ui.mainControls.classList.add('hidden');
+    ui.refreshBtn.classList.remove('spinning');
     return;
   }
 
   ui.offlineCard.classList.add('hidden');
   ui.mainControls.classList.remove('hidden');
 
-  // Instant render from cached speakers so reopening the popup feels immediate & tied together
   if (Array.isArray(extState.cachedGroups) && extState.cachedGroups.length > 0) {
     devices = extState.cachedGroups;
     renderDevices();
@@ -346,7 +449,7 @@ async function loadAll(refreshDevices = false) {
     updateActionButtons();
     const scanning = document.createElement('div');
     scanning.className = 'empty-state';
-    scanning.textContent = 'Scanning Wi-Fi for Sonos speakers...';
+    scanning.textContent = 'Finding Sonos speakers…';
     ui.deviceList.replaceChildren(scanning);
   }
 
@@ -354,69 +457,65 @@ async function loadAll(refreshDevices = false) {
     startLevelPolling();
   }
 
-  // Silently refresh speaker list if requested or if no cached speakers exist yet
   if (refreshDevices || devices.length === 0) {
     const disc = await browser.runtime.sendMessage({ action: 'discover_devices', refresh: true });
-    if (disc && Array.isArray(disc.groups) && disc.groups.length > 0) {
+    if (disc && Array.isArray(disc.groups)) {
       devices = disc.groups;
-      renderDevices();
-    } else if (devices.length === 0) {
-      devices = [];
       renderDevices();
     }
   }
+
+  ui.refreshBtn.classList.remove('spinning');
 }
 
 // =========================================================================
-// Event Listeners
+// Event Handlers
 // =========================================================================
 ui.refreshBtn.addEventListener('click', () => loadAll(true));
 ui.retryBridgeBtn.addEventListener('click', () => loadAll(true));
-ui.optionsBtn.addEventListener('click', () => browser.runtime.openOptionsPage());
+ui.settingsBtn.addEventListener('click', () => openSettingsSheet(true));
+ui.backBtn.addEventListener('click', () => openSettingsSheet(false));
 
-ui.toggleManualIpBtn.addEventListener('click', () => {
-  ui.manualIpForm.classList.toggle('hidden');
-  if (!ui.manualIpForm.classList.contains('hidden')) {
-    ui.manualIpInput.focus();
-  }
-});
-
-ui.manualIpForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const ip = ui.manualIpInput.value.trim();
-  if (!ip) return;
+ui.castBtn.addEventListener('click', async () => {
   showAlert('');
+  ui.castBtn.disabled = true;
+
   try {
-    const res = await browser.runtime.sendMessage({ action: 'add_manual_ip', ip });
-    if (res?.error) {
-      showAlert(res.error, true);
+    if (extState?.casting) {
+      extState = await browser.runtime.sendMessage({ action: 'stop_cast' });
+      renderDevices();
+      updateActionButtons();
       return;
     }
-    ui.manualIpInput.value = '';
-    ui.manualIpForm.classList.add('hidden');
-    devices = res?.discovery?.groups || [];
-    renderDevices();
-  } catch (err) {
-    showAlert(err.message || 'Could not reach speaker at that IP.', true);
-  }
-});
 
-ui.qualityGrid.addEventListener('click', async (e) => {
-  const pill = e.target.closest('.quality-pill');
-  if (!pill) return;
-  const nextQuality = pill.dataset.quality;
-  if (nextQuality === selectedQuality) return;
-  selectedQuality = nextQuality;
-  updateQualityUI();
+    const group = getSelectedGroup();
+    if (!group || !activeTab) return;
 
-  const res = await browser.runtime.sendMessage({ action: 'set_quality', quality: selectedQuality });
-  if (res && !res.error) {
+    ui.castBtnLabel.textContent = 'Connecting…';
+    const res = await browser.runtime.sendMessage({
+      action: 'start_cast',
+      tabId: activeTab.id,
+      group,
+      quality: selectedQuality,
+      muteLocalTab: ui.localMuteToggle.checked,
+      frameSyncEnabled: ui.frameSyncToggle.checked,
+      frameSyncDelayMs: Number(ui.syncDelaySlider.value),
+    });
+
+    if (res?.error) {
+      showAlert(res.error, true);
+      updateActionButtons();
+      return;
+    }
+
     extState = res;
-    updateStatusPill();
+    renderMetadata();
+    renderDevices();
+    updateSettingsUI();
+    startLevelPolling();
+  } catch (err) {
+    showAlert(err.message || 'Could not start casting.', true);
     updateActionButtons();
-    updateSyncUI();
-  } else if (res?.error) {
-    showAlert(res.error, true);
   }
 });
 
@@ -436,58 +535,12 @@ ui.switchTabBtn.addEventListener('click', async () => {
   ui.switchTabBtn.disabled = false;
   if (res && !res.error) {
     extState = res;
-    updateStatusPill();
     renderMetadata();
     renderDevices();
-    updateSyncUI();
+    updateSettingsUI();
     startLevelPolling();
   } else if (res?.error) {
     showAlert(res.error, true);
-  }
-});
-
-ui.castBtn.addEventListener('click', async () => {
-  showAlert('');
-  ui.castBtn.disabled = true;
-
-  try {
-    if (extState?.casting) {
-      extState = await browser.runtime.sendMessage({ action: 'stop_cast' });
-      updateStatusPill();
-      updateActionButtons();
-      renderDevices();
-      return;
-    }
-
-    const group = getSelectedGroup();
-    if (!group || !activeTab) return;
-
-    ui.castBtnLabel.textContent = 'Connecting to Sonos...';
-    const res = await browser.runtime.sendMessage({
-      action: 'start_cast',
-      tabId: activeTab.id,
-      group,
-      quality: selectedQuality,
-      muteLocalTab: ui.localMuteToggle.checked,
-      frameSyncEnabled: ui.frameSyncToggle.checked,
-      frameSyncDelayMs: Number(ui.syncDelaySlider.value),
-    });
-
-    if (res?.error) {
-      showAlert(res.error, true);
-      updateActionButtons();
-      return;
-    }
-
-    extState = res;
-    updateStatusPill();
-    renderMetadata();
-    renderDevices();
-    updateSyncUI();
-    startLevelPolling();
-  } catch (err) {
-    showAlert(err.message || 'Failed to start casting.', true);
-    updateActionButtons();
   }
 });
 
@@ -496,14 +549,16 @@ ui.playPauseBtn.addEventListener('click', async () => {
   const res = await browser.runtime.sendMessage({ action: 'transport', command });
   if (res && !res.error) {
     extState = res;
-    updateStatusPill();
+    renderDevices();
     updateActionButtons();
+    if (!extState.paused) startLevelPolling();
   }
 });
 
 ui.volumeSlider.addEventListener('input', () => {
   const vol = Number(ui.volumeSlider.value);
-  ui.volumeValue.textContent = `${vol}%`;
+  sonosMuted = false;
+  setVolumeBar(vol, false);
   const group = getSelectedGroup();
   if (group) group.volume = vol;
 
@@ -513,19 +568,39 @@ ui.volumeSlider.addEventListener('input', () => {
       action: 'set_volume',
       coordinatorIp: group?.coordinatorIp,
       volume: vol,
+      muted: false,
     });
-  }, 60);
+  }, 55);
 });
 
 ui.sonosMuteBtn.addEventListener('click', async () => {
   sonosMuted = !sonosMuted;
-  ui.sonosMuteBtn.style.color = sonosMuted ? '#fb7185' : '';
+  setVolumeBar(Number(ui.volumeSlider.value), sonosMuted);
   const group = getSelectedGroup();
   await browser.runtime.sendMessage({
     action: 'set_volume',
     coordinatorIp: group?.coordinatorIp,
     muted: sonosMuted,
   });
+});
+
+// Settings Sheet Handlers
+ui.qualityGrid.addEventListener('click', async (e) => {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  const next = btn.dataset.quality;
+  if (next === selectedQuality) return;
+  selectedQuality = next;
+  updateSettingsUI();
+
+  const res = await browser.runtime.sendMessage({ action: 'set_quality', quality: selectedQuality });
+  if (res && !res.error) {
+    extState = res;
+    updateSettingsUI();
+    updateActionButtons();
+  } else if (res?.error) {
+    showAlert(res.error, true);
+  }
 });
 
 ui.localMuteToggle.addEventListener('change', async () => {
@@ -555,10 +630,54 @@ ui.syncDelaySlider.addEventListener('input', () => {
 });
 
 ui.autoSyncBtn.addEventListener('click', () => {
-  const est = Math.max(0, Math.min(4500, Math.round((extState?.estimatedLatencyMs || 2100) / 50) * 50));
+  const est = Math.max(0, Math.min(4500, Math.round((extState?.estimatedLatencyMs || 2000) / 50) * 50));
   ui.syncDelaySlider.value = String(est);
   ui.syncDelayValue.textContent = `${(est / 1000).toFixed(2)}s`;
   browser.runtime.sendMessage({ action: 'update_frame_sync_delay', delayMs: est });
+});
+
+ui.dynamicColorsToggle.addEventListener('change', async () => {
+  const dynamicColors = ui.dynamicColorsToggle.checked;
+  const settings = await browser.runtime.sendMessage({
+    action: 'save_settings',
+    settings: { dynamicColors },
+  });
+  if (extState) extState.settings = settings;
+  applyAmbientGlow(tabMeta?.accentColor);
+});
+
+ui.bridgePortInput.addEventListener('input', () => {
+  const port = Number(ui.bridgePortInput.value);
+  if (port < 1024 || port > 65535) return;
+  clearTimeout(portDebounce);
+  portDebounce = setTimeout(async () => {
+    await browser.runtime.sendMessage({
+      action: 'save_settings',
+      settings: { bridgePort: port },
+    });
+    loadAll(true);
+  }, 450);
+});
+
+ui.manualIpForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const ip = ui.manualIpInput.value.trim();
+  if (!ip) return;
+  const res = await browser.runtime.sendMessage({ action: 'add_manual_ip', ip });
+  if (res?.error) {
+    showAlert(res.error, true);
+    openSettingsSheet(false);
+    return;
+  }
+  ui.manualIpInput.value = '';
+  await loadAll(true);
+  updateSettingsUI();
+});
+
+ui.resetBtn.addEventListener('click', async () => {
+  await browser.runtime.sendMessage({ action: 'reset_all' });
+  await loadAll(true);
+  openSettingsSheet(false);
 });
 
 window.addEventListener('unload', () => {

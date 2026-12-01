@@ -43,7 +43,7 @@ Release Firefox requires permanent add-ons to carry a Mozilla signature (free & 
    ```
 2. Open **[Mozilla Add-ons Developer Hub](https://addons.mozilla.org/developers/addon/submit/distribution)**.
 3. Sign in with a free Mozilla account and select **"On your own"** (*Unlisted / Self-Distribution*).
-4. Upload **`dist/cast-to-sonos-firefox-1.0.0.zip`**.
+4. Upload **`dist/cast-to-sonos-firefox-1.1.0.zip`**.
 5. Once automated validation finishes (~1–2 min), download the Mozilla-signed **`.xpi`** file and drag-and-drop it into Firefox (or open it via `about:addons` → gear icon → *Install Add-on From File…*).
 
 *(For quick developer testing without signing, open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…** → select `extension/manifest.json`.)*

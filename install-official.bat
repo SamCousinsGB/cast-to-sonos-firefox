@@ -49,7 +49,7 @@ echo.
 echo To install the Firefox extension permanently:
 echo   1. Go to https://addons.mozilla.org/developers/addon/submit/distribution
 echo   2. Choose "On your own" (Unlisted / Self-Distribution)
-echo   3. Upload dist\cast-to-sonos-firefox-1.0.0.zip
+echo   3. Upload dist\cast-to-sonos-firefox-1.1.0.zip
 echo   4. Download the Mozilla-signed .xpi and drag it into Firefox!
 echo.
 pause

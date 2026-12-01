@@ -231,8 +231,8 @@ async function checkBridgeHealth(allowNativeLaunch = true) {
 
 function updateBadge() {
   if (state.casting) {
-    browser.action.setBadgeText({ text: state.paused ? 'II' : 'ON' });
-    browser.action.setBadgeBackgroundColor({ color: state.paused ? '#f59e0b' : '#ff4d5a' });
+    browser.action.setBadgeText({ text: state.paused ? 'II' : '●' });
+    browser.action.setBadgeBackgroundColor({ color: state.paused ? '#f59e0b' : '#30d158' });
   } else {
     browser.action.setBadgeText({ text: '' });
   }

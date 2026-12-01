@@ -2,7 +2,8 @@
   "manifest_version": 3,
   "name": "Cast to Sonos for Firefox",
   "short_name": "Cast to Sonos",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "homepage_url": "https://github.com/SamCousinsGB/cast-to-sonos-firefox",
   "description": "Cast audio from any Firefox tab directly to your Sonos speakers — HD stereo, lossless PCM, automatic video frame sync, and rich Sonos app metadata.",
   "icons": {
     "16": "icons/icon.svg",
