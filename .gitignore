@@ -2,6 +2,7 @@ node_modules/
 dist/
 bridge/native-host.bat
 bridge/cast_to_sonos_firefox.json
+bridge/known-speakers.json
 .DS_Store
 Thumbs.db
 *.log
