@@ -86,8 +86,12 @@
 
       <!-- Main Connected Controls -->
       <main id="mainControls" class="main-controls hidden">
-        <!-- Speaker List (AirPlay style) -->
+        <!-- Speaker List (AirPlay Multi-Select Style) -->
         <section class="speakers-wrap">
+          <div id="speakersHeader" class="speakers-header hidden">
+            <span class="speakers-label">Speakers</span>
+            <button id="selectAllBtn" class="select-all-btn" type="button">Select All</button>
+          </div>
           <div id="deviceList" class="speaker-list"></div>
         </section>
 
@@ -224,7 +228,7 @@
             target="_blank"
             rel="noopener noreferrer"
             class="link-btn muted-link"
-          >GitHub · v1.1.1</a>
+          >GitHub · v1.2.0</a>
           <button id="resetBtn" class="link-btn danger-link" type="button">Reset Data</button>
         </footer>
       </div>

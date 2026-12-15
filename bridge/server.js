@@ -62,7 +62,7 @@ export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {
       version: 1,
     },
     manualIps: new Set(),
-    lastDiscovery: { households: [], groups: [], discoveredAt: 0 },
+    lastDiscovery: { households: [], groups: [], rooms: [], discoveredAt: 0 },
     streamRequestedAt: 0,
     sonosPulledAt: 0,
     estimatedLatencyMs: 2100,
@@ -254,7 +254,7 @@ export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {
         const lanIp = getLocalLanIp(state.targetGroup?.coordinatorIp);
         return sendJson(res, 200, {
           ok: true,
-          version: '1.1.1',
+          version: '1.2.0',
           lanIp,
           allLanIps: getAllLocalLanIps(),
           port: server.address()?.port || port,
@@ -290,6 +290,7 @@ export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {
           liveMuted,
           liveTransportState,
           cachedGroups: state.lastDiscovery.groups || [],
+          cachedRooms: state.lastDiscovery.rooms || [],
           pipeline: pipeline.getStats(),
           manualIps: Array.from(state.manualIps),
         });
@@ -328,9 +329,60 @@ export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {
 
       if (req.method === 'POST' && pathname === '/api/cast/start') {
         const body = await readJsonBody(req);
-        const coordinatorIp = String(body.coordinatorIp || '').trim();
+        const targetRooms = Array.isArray(body.targetRooms) && body.targetRooms.length > 0
+          ? body.targetRooms
+          : null;
+
+        let coordinatorIp = String(body.coordinatorIp || targetRooms?.[0]?.ip || '').trim();
+        let coordinatorUuid = String(body.coordinatorUuid || targetRooms?.[0]?.uuid || '').trim();
         if (!coordinatorIp) {
-          return sendJson(res, 400, { error: 'coordinatorIp is required.' });
+          return sendJson(res, 400, { error: 'coordinatorIp or targetRooms is required.' });
+        }
+
+        // Multi-room grouping: automatically group all checked rooms onto the coordinator
+        // and cleanly separate any rooms that were previously grouped but are now unchecked.
+        let selectedMembers = body.members || [];
+        let groupDisplayName = body.groupName || coordinatorIp;
+
+        if (targetRooms) {
+          // Prefer a room that is already a coordinator if possible
+          const primary = targetRooms.find((r) => r.isCoordinator) || targetRooms[0];
+          coordinatorIp = primary.ip;
+          coordinatorUuid = primary.uuid;
+          selectedMembers = targetRooms;
+          groupDisplayName =
+            targetRooms.length === 1
+              ? primary.name
+              : `${primary.name} + ${targetRooms.length - 1}`;
+
+          const selectedUuids = new Set(targetRooms.map((r) => r.uuid));
+          const allKnownRooms = state.lastDiscovery.rooms || [];
+
+          // 1. Ungroup any room currently bonded to this coordinator that is NOT selected
+          for (const room of allKnownRooms) {
+            if (
+              room.coordinatorUuid === coordinatorUuid &&
+              room.uuid !== coordinatorUuid &&
+              !selectedUuids.has(room.uuid)
+            ) {
+              await sonos.leaveGroup(room.ip).catch(() => {});
+            }
+          }
+
+          // 2. Ensure the coordinator itself isn't slaved to another unselected coordinator
+          if (primary.coordinatorUuid && primary.coordinatorUuid !== coordinatorUuid) {
+            await sonos.leaveGroup(coordinatorIp).catch(() => {});
+            await new Promise((r) => setTimeout(r, 150));
+          }
+
+          // 3. Join every additional selected room to the coordinator
+          const joinTargets = targetRooms.filter((r) => r.uuid !== coordinatorUuid);
+          if (joinTargets.length > 0 && coordinatorUuid) {
+            await Promise.all(
+              joinTargets.map((r) => sonos.joinGroup(r.ip, coordinatorUuid).catch(() => {}))
+            );
+            await new Promise((r) => setTimeout(r, 220));
+          }
         }
 
         const quality = QUALITY_PRESETS[body.quality] ? body.quality : 'hifi';
@@ -344,11 +396,12 @@ export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {
         state.sampleRate = pipeline.inputSampleRate;
         state.sessionId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         state.targetGroup = {
-          id: body.groupId || coordinatorIp,
+          id: body.groupId || coordinatorUuid || coordinatorIp,
           coordinatorIp,
-          coordinatorUuid: body.coordinatorUuid || '',
-          name: body.groupName || coordinatorIp,
-          members: body.members || [],
+          coordinatorUuid,
+          name: groupDisplayName,
+          members: selectedMembers,
+          roomUuids: selectedMembers.map((m) => m.uuid).filter(Boolean),
         };
         state.metadata = {
           title: body.title || 'Firefox Tab Audio',
@@ -382,6 +435,13 @@ export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {
         state.casting = true;
         logLine(`[Bridge] Casting "${state.metadata.title}" -> ${state.targetGroup.name} (${coordinatorIp}) [${preset.label}]`);
 
+        // Refresh topology quietly so cachedGroups/cachedRooms reflect the new multi-room group
+        discoverSonosTopology(Array.from(state.manualIps))
+          .then((d) => {
+            state.lastDiscovery = d;
+          })
+          .catch(() => {});
+
         return sendJson(res, 200, {
           ok: true,
           sessionId: state.sessionId,
@@ -389,7 +449,51 @@ export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {
           sonosUri,
           lanIp,
           preset,
+          targetGroup: state.targetGroup,
           estimatedLatencyMs: state.estimatedLatencyMs,
+        });
+      }
+
+      // Live add/remove a speaker room while already casting (AirPlay style!)
+      if (req.method === 'POST' && pathname === '/api/cast/rooms') {
+        const body = await readJsonBody(req);
+        const room = body.room;
+        const include = Boolean(body.include);
+        if (!room?.ip || !room?.uuid) {
+          return sendJson(res, 400, { error: 'room { ip, uuid, name } is required.' });
+        }
+        if (!state.casting || !state.targetGroup?.coordinatorUuid) {
+          return sendJson(res, 400, { error: 'Not currently casting.' });
+        }
+
+        const coordUuid = state.targetGroup.coordinatorUuid;
+        if (include) {
+          if (room.uuid !== coordUuid) {
+            await sonos.joinGroup(room.ip, coordUuid);
+          }
+          const existing = state.targetGroup.members || [];
+          if (!existing.some((m) => m.uuid === room.uuid)) {
+            state.targetGroup.members = [...existing, room];
+          }
+        } else {
+          await sonos.leaveGroup(room.ip);
+          state.targetGroup.members = (state.targetGroup.members || []).filter(
+            (m) => m.uuid !== room.uuid
+          );
+        }
+
+        const members = state.targetGroup.members || [];
+        state.targetGroup.roomUuids = members.map((m) => m.uuid).filter(Boolean);
+        state.targetGroup.name =
+          members.length <= 1
+            ? members[0]?.name || state.targetGroup.name
+            : `${members[0].name} + ${members.length - 1}`;
+
+        state.lastDiscovery = await discoverSonosTopology(Array.from(state.manualIps));
+        return sendJson(res, 200, {
+          ok: true,
+          targetGroup: state.targetGroup,
+          discovery: state.lastDiscovery,
         });
       }
 
@@ -432,15 +536,21 @@ export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {
 
       if (req.method === 'POST' && pathname === '/api/volume') {
         const body = await readJsonBody(req);
-        const ip = body.coordinatorIp || state.targetGroup?.coordinatorIp;
-        if (!ip) return sendJson(res, 400, { error: 'No Sonos device targeted.' });
+        const ips =
+          Array.isArray(body.targetIps) && body.targetIps.length > 0 && !state.casting
+            ? Array.from(new Set(body.targetIps.filter(Boolean)))
+            : [body.coordinatorIp || state.targetGroup?.coordinatorIp].filter(Boolean);
+
+        if (ips.length === 0) return sendJson(res, 400, { error: 'No Sonos device targeted.' });
 
         const result = {};
         if (typeof body.volume === 'number') {
-          result.volume = await sonos.setGroupVolume(ip, body.volume);
+          const vols = await Promise.all(ips.map((ip) => sonos.setGroupVolume(ip, body.volume)));
+          result.volume = vols[0];
         }
         if (typeof body.muted === 'boolean') {
-          result.muted = await sonos.setGroupMute(ip, body.muted);
+          const mutes = await Promise.all(ips.map((ip) => sonos.setGroupMute(ip, body.muted)));
+          result.muted = mutes[0];
         }
         return sendJson(res, 200, { ok: true, ...result });
       }

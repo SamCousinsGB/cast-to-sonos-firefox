@@ -7,6 +7,7 @@ Stream audio from any **Firefox** tab directly to your **Sonos** speakers and mu
 ## Features
 
 - **One-Click Tab Casting** — Works on YouTube, Twitch, SoundCloud, Bandcamp, podcasts, HTML5 players, and Web Audio apps.
+- **AirPlay-Style Multi-Room Selection** — Check multiple Sonos rooms (or click **Select All**) to automatically group and stream across all speakers in sync, and tap rooms live while casting to join or leave without interrupting audio.
 - **All Audio Quality Tiers Unlocked (Free)** — Mono (96 kbps), HD Stereo (192 kbps), Hi-Fi Stereo (320 kbps), and **Lossless PCM** (44.1 kHz uncompressed stereo WAV).
 - **Automatic Video Frame Sync** — Buffers video frames via a lightweight canvas overlay to match Sonos playback latency and keep video lip-synced with your speakers.
 - **Rich Sonos App Presence** — Sends track title, site/artist name, and album artwork via UPnP DIDL-Lite so the official Sonos app displays what's playing.
@@ -43,7 +44,7 @@ Release Firefox requires permanent add-ons to carry a Mozilla signature (free & 
    ```
 2. Open **[Mozilla Add-ons Developer Hub](https://addons.mozilla.org/developers/addon/submit/distribution)**.
 3. Sign in with a free Mozilla account and select **"On your own"** (*Unlisted / Self-Distribution*).
-4. Upload **`dist/cast-to-sonos-firefox-1.1.0.zip`**.
+4. Upload **`dist/cast-to-sonos-firefox-1.2.0.zip`**.
 5. Once automated validation finishes (~1–2 min), download the Mozilla-signed **`.xpi`** file and drag-and-drop it into Firefox (or open it via `about:addons` → gear icon → *Install Add-on From File…*).
 
 *(For quick developer testing without signing, open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…** → select `extension/manifest.json`.)*

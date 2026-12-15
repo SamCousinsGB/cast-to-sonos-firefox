@@ -68,6 +68,7 @@ export function parseZoneGroupState(zoneGroupXml, householdId = 'local') {
         ip,
         location: attrs.Location || `http://${ip}:1400/xml/device_description.xml`,
         isCoordinator: attrs.UUID === coordinatorUuid,
+        isStereoPair: Boolean(attrs.ChannelMapSet && attrs.ChannelMapSet.includes(';')),
         softwareVersion: attrs.SWGen || '',
       });
     }
@@ -388,9 +389,34 @@ export async function discoverSonosTopology(manualIps = []) {
   if (allGroups.length > 0) {
     saveKnownSpeakerIps(allGroups.map((g) => g.coordinatorIp));
   }
+
+  // Also expose a flat list of every visible room (for AirPlay-style multi-room selection)
+  const rooms = [];
+  for (const group of allGroups) {
+    for (const member of group.members) {
+      rooms.push({
+        uuid: member.uuid,
+        name: member.name,
+        ip: member.ip,
+        groupId: group.id,
+        householdId: group.householdId,
+        coordinatorUuid: group.coordinatorUuid,
+        coordinatorIp: group.coordinatorIp,
+        isCoordinator: member.isCoordinator,
+        isStereoPair: Boolean(member.isStereoPair),
+        groupSize: group.members.length,
+        volume: group.volume,
+        muted: group.muted,
+        transportState: group.transportState,
+      });
+    }
+  }
+  rooms.sort((a, b) => a.name.localeCompare(b.name));
+
   return {
     households: Array.from(households.keys()),
     groups: allGroups,
+    rooms,
     discoveredAt: Date.now(),
   };
 }

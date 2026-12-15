@@ -10,6 +10,7 @@ const DEFAULT_SETTINGS = {
   bridgePort: 41900,
   quality: 'hifi',
   selectedGroupId: null,
+  selectedRoomUuids: [],
   muteLocalTab: true,
   dynamicColors: true,
   frameSyncEnabled: false,
@@ -23,6 +24,7 @@ const state = {
   bridgeConnected: false,
   bridgeInfo: null,
   cachedGroups: [],
+  cachedRooms: [],
   casting: false,
   paused: false,
   tabId: null,
@@ -60,7 +62,7 @@ function getBridgeWsUrl() {
 async function ensureSettingsLoaded() {
   if (state.settingsLoaded) return;
   try {
-    const stored = await browser.storage.local.get(['settings', 'cachedGroups', 'activeSession']);
+    const stored = await browser.storage.local.get(['settings', 'cachedGroups', 'cachedRooms', 'activeSession']);
     if (stored.settings) {
       state.settings = { ...DEFAULT_SETTINGS, ...stored.settings };
       state.quality = state.settings.quality;
@@ -70,6 +72,9 @@ async function ensureSettingsLoaded() {
     }
     if (Array.isArray(stored.cachedGroups)) {
       state.cachedGroups = stored.cachedGroups;
+    }
+    if (Array.isArray(stored.cachedRooms)) {
+      state.cachedRooms = stored.cachedRooms;
     }
     if (stored.activeSession && stored.activeSession.casting) {
       state.casting = true;
@@ -99,6 +104,7 @@ async function persistSessionSnapshot() {
           }
         : { casting: false },
       cachedGroups: state.cachedGroups,
+      cachedRooms: state.cachedRooms,
     });
   } catch {
     // ignore storage errors
@@ -121,6 +127,9 @@ async function syncWithBridgeStatus() {
     const status = await bridgeFetch('/api/status', { method: 'GET' });
     if (Array.isArray(status.cachedGroups) && status.cachedGroups.length > 0) {
       state.cachedGroups = status.cachedGroups;
+    }
+    if (Array.isArray(status.cachedRooms) && status.cachedRooms.length > 0) {
+      state.cachedRooms = status.cachedRooms;
     }
 
     if (status.casting) {
@@ -371,7 +380,7 @@ async function inspectTab(tabId) {
   }
 }
 
-async function startCasting({ tabId, group, quality, muteLocalTab, frameSyncEnabled, frameSyncDelayMs }) {
+async function startCasting({ tabId, group, targetRooms, quality, muteLocalTab, frameSyncEnabled, frameSyncDelayMs }) {
   state.lastError = null;
 
   // Stop previous session cleanly if switching tabs or speakers
@@ -383,6 +392,17 @@ async function startCasting({ tabId, group, quality, muteLocalTab, frameSyncEnab
   if (!health.connected) {
     throw new Error('Local Sonos Bridge is not running. Launch start-bridge.bat first.');
   }
+
+  const rooms = Array.isArray(targetRooms) && targetRooms.length > 0 ? targetRooms : null;
+  const primary = rooms ? rooms.find((r) => r.isCoordinator) || rooms[0] : null;
+  const effectiveGroup = group || {
+    id: primary?.uuid || primary?.ip,
+    coordinatorIp: primary?.ip,
+    coordinatorUuid: primary?.uuid,
+    name: rooms.length === 1 ? primary.name : `${primary.name} + ${rooms.length - 1}`,
+    members: rooms,
+    roomUuids: rooms.map((r) => r.uuid),
+  };
 
   state.quality = quality || state.settings.quality || 'hifi';
   state.muteLocalTab = muteLocalTab !== undefined ? Boolean(muteLocalTab) : state.settings.muteLocalTab;
@@ -406,7 +426,7 @@ async function startCasting({ tabId, group, quality, muteLocalTab, frameSyncEnab
   state.drmDetected = Boolean(captureResp?.drmDetected);
   state.metadata = captureResp?.metadata || (await inspectTab(tabId));
   state.tabId = tabId;
-  state.targetGroup = group;
+  state.targetGroup = effectiveGroup;
 
   // 3. Open WebSocket audio stream to local bridge (auto-fallback to HTTP binary PCM if ws:// is blocked)
   try {
@@ -416,15 +436,16 @@ async function startCasting({ tabId, group, quality, muteLocalTab, frameSyncEnab
     startHttpAudioFallback();
   }
 
-  // 4. Command Sonos coordinator via local bridge to play our live LAN stream
+  // 4. Command Sonos coordinator via local bridge to group selected rooms & play our live LAN stream
   const startRes = await bridgeFetch('/api/cast/start', {
     method: 'POST',
     body: JSON.stringify({
-      coordinatorIp: group.coordinatorIp,
-      coordinatorUuid: group.coordinatorUuid,
-      groupId: group.id,
-      groupName: group.name,
-      members: group.members,
+      coordinatorIp: effectiveGroup.coordinatorIp,
+      coordinatorUuid: effectiveGroup.coordinatorUuid,
+      groupId: effectiveGroup.id,
+      groupName: effectiveGroup.name,
+      members: effectiveGroup.members,
+      targetRooms: rooms,
       quality: state.quality,
       sampleRate: state.sampleRate,
       title: state.metadata?.title || 'Firefox Tab Audio',
@@ -435,14 +456,23 @@ async function startCasting({ tabId, group, quality, muteLocalTab, frameSyncEnab
     }),
   });
 
+  if (startRes.targetGroup) {
+    state.targetGroup = startRes.targetGroup;
+  }
+
   state.casting = true;
   state.paused = false;
-  state.estimatedLatencyMs = startRes.estimatedLatencyMs || 2100;
+  state.estimatedLatencyMs = startRes.estimatedLatencyMs || 2000;
 
-  // Save preferred quality, speaker & toggles
+  // Save preferred quality, rooms & toggles
+  const roomUuids = rooms
+    ? rooms.map((r) => r.uuid).filter(Boolean)
+    : (state.targetGroup.members || []).map((m) => m.uuid).filter(Boolean);
+
   await saveSettings({
     quality: state.quality,
-    selectedGroupId: group.id,
+    selectedGroupId: state.targetGroup.id,
+    selectedRoomUuids: roomUuids,
     muteLocalTab: state.muteLocalTab,
     frameSyncEnabled: state.frameSyncEnabled,
     frameSyncDelayMs: state.frameSyncDelayMs,
@@ -480,6 +510,7 @@ function getPublicState() {
     bridgeConnected: state.bridgeConnected,
     bridgeInfo: state.bridgeInfo,
     cachedGroups: state.cachedGroups,
+    cachedRooms: state.cachedRooms,
     casting: state.casting,
     paused: state.paused,
     tabId: state.tabId,
@@ -634,6 +665,12 @@ browser.runtime.onMessage.addListener((msg) => {
         return getPublicState();
       }
 
+      case 'set_selected_rooms': {
+        const uuids = Array.isArray(msg.roomUuids) ? msg.roomUuids : [];
+        await saveSettings({ selectedRoomUuids: uuids });
+        return getPublicState();
+      }
+
       case 'get_levels':
         return {
           casting: state.casting,
@@ -647,16 +684,65 @@ browser.runtime.onMessage.addListener((msg) => {
       case 'inspect_tab':
         return inspectTab(msg.tabId);
 
+      case 'toggle_live_room': {
+        if (!state.casting || !state.targetGroup) {
+          return getPublicState();
+        }
+        const room = msg.room;
+        const include = Boolean(msg.include);
+        const currentMembers = state.targetGroup.members || [];
+
+        // If removing the coordinator while other rooms remain, smoothly hand off cast to remaining rooms
+        if (!include && room.uuid === state.targetGroup.coordinatorUuid) {
+          const remaining = currentMembers.filter((m) => m.uuid !== room.uuid);
+          if (remaining.length === 0) {
+            return stopCasting();
+          }
+          return startCasting({
+            tabId: state.tabId,
+            targetRooms: remaining,
+            quality: state.quality,
+            muteLocalTab: state.muteLocalTab,
+            frameSyncEnabled: state.frameSyncEnabled,
+            frameSyncDelayMs: state.frameSyncDelayMs,
+          });
+        }
+
+        // If removing the only remaining room, stop casting
+        if (!include && currentMembers.length <= 1) {
+          return stopCasting();
+        }
+
+        const res = await bridgeFetch('/api/cast/rooms', {
+          method: 'POST',
+          body: JSON.stringify({ room, include }),
+        });
+        if (res.targetGroup) {
+          state.targetGroup = res.targetGroup;
+        }
+        if (res.discovery) {
+          state.cachedGroups = res.discovery.groups || state.cachedGroups;
+          state.cachedRooms = res.discovery.rooms || state.cachedRooms;
+        }
+        const uuids = (state.targetGroup.members || []).map((m) => m.uuid).filter(Boolean);
+        await saveSettings({ selectedRoomUuids: uuids });
+        await persistSessionSnapshot();
+        return getPublicState();
+      }
+
       case 'discover_devices': {
         const health = await checkBridgeHealth(true);
         if (!health.connected) {
-          return { connected: false, groups: [], households: [] };
+          return { connected: false, groups: [], rooms: [], households: [] };
         }
         const data = await bridgeFetch(`/api/devices?refresh=${msg.refresh === false ? 'false' : 'true'}`);
         if (Array.isArray(data.groups)) {
           state.cachedGroups = data.groups;
-          await persistSessionSnapshot();
         }
+        if (Array.isArray(data.rooms)) {
+          state.cachedRooms = data.rooms;
+        }
+        await persistSessionSnapshot();
         return { connected: true, ...data };
       }
 
@@ -712,6 +798,7 @@ browser.runtime.onMessage.addListener((msg) => {
           method: 'POST',
           body: JSON.stringify({
             coordinatorIp: msg.coordinatorIp || state.targetGroup?.coordinatorIp,
+            targetIps: msg.targetIps,
             volume: msg.volume,
             muted: msg.muted,
           }),

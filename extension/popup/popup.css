@@ -303,9 +303,41 @@ body {
   gap: 8px;
 }
 
-/* Speaker List (Apple AirPlay Style) */
+/* Speaker List (Apple AirPlay Multi-Select Style) */
 .speakers-wrap {
   margin-bottom: 12px;
+}
+
+.speakers-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 4px 6px;
+}
+
+.speakers-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-tertiary);
+}
+
+.select-all-btn {
+  border: none;
+  background: none;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: 6px;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+
+.select-all-btn:hover {
+  color: var(--text);
+  background: var(--surface);
 }
 
 .speaker-list {

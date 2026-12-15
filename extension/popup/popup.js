@@ -28,6 +28,8 @@ const ui = {
   offlineCard: $('offlineCard'),
   retryBridgeBtn: $('retryBridgeBtn'),
   mainControls: $('mainControls'),
+  speakersHeader: $('speakersHeader'),
+  selectAllBtn: $('selectAllBtn'),
   deviceList: $('deviceList'),
   castBtn: $('castBtn'),
   castBtnLabel: $('castBtnLabel'),
@@ -59,13 +61,14 @@ const ui = {
 let activeTab = null;
 let tabMeta = null;
 let extState = null;
-let devices = [];
-let selectedGroupId = null;
+let rooms = []; // Flat list of all visible Sonos rooms
+let selectedRoomUuids = new Set();
 let selectedQuality = 'hifi';
 let sonosMuted = false;
 let levelTimer = null;
 let volumeDebounce = null;
 let portDebounce = null;
+let roomToggleBusy = false;
 
 function showAlert(message, isError = false) {
   if (!message) {
@@ -185,6 +188,90 @@ function setVolumeBar(vol, muted) {
   }
 }
 
+/**
+ * Extracts a flat room list from either `cachedRooms` or legacy `cachedGroups`.
+ */
+function normalizeRooms(rawRooms, rawGroups) {
+  if (Array.isArray(rawRooms) && rawRooms.length > 0) {
+    return rawRooms;
+  }
+  const flat = [];
+  if (Array.isArray(rawGroups)) {
+    for (const group of rawGroups) {
+      for (const m of group.members || []) {
+        flat.push({
+          uuid: m.uuid || m.ip,
+          name: m.name || group.name,
+          ip: m.ip || group.coordinatorIp,
+          groupId: group.id,
+          coordinatorUuid: group.coordinatorUuid,
+          coordinatorIp: group.coordinatorIp,
+          isCoordinator: Boolean(m.isCoordinator),
+          groupSize: (group.members || []).length || 1,
+          volume: group.volume ?? 30,
+          muted: Boolean(group.muted),
+        });
+      }
+    }
+  }
+  flat.sort((a, b) => a.name.localeCompare(b.name));
+  return flat;
+}
+
+function getSelectedRooms() {
+  return rooms.filter((r) => selectedRoomUuids.has(r.uuid));
+}
+
+function reconcileSelectedRooms() {
+  if (rooms.length === 0) {
+    selectedRoomUuids.clear();
+    return;
+  }
+
+  const validUuids = new Set(rooms.map((r) => r.uuid));
+
+  // 1. If currently casting, reflect the live active Sonos rooms
+  if (extState?.casting && extState.targetGroup) {
+    const activeCoordUuid = extState.targetGroup.coordinatorUuid;
+    const groupedOnCoord = rooms
+      .filter((r) => r.coordinatorUuid === activeCoordUuid)
+      .map((r) => r.uuid);
+    const explicitUuids = (extState.targetGroup.members || [])
+      .map((m) => m.uuid)
+      .filter((u) => validUuids.has(u));
+    const liveUuids = groupedOnCoord.length > 0 ? groupedOnCoord : explicitUuids;
+    if (liveUuids.length > 0) {
+      selectedRoomUuids = new Set(liveUuids);
+      return;
+    }
+  }
+
+  // 2. Keep any currently valid user selection
+  for (const u of Array.from(selectedRoomUuids)) {
+    if (!validUuids.has(u)) selectedRoomUuids.delete(u);
+  }
+  if (selectedRoomUuids.size > 0) return;
+
+  // 3. Restore previously saved multi-room selection
+  const saved = (extState?.settings?.selectedRoomUuids || []).filter((u) => validUuids.has(u));
+  if (saved.length > 0) {
+    selectedRoomUuids = new Set(saved);
+    return;
+  }
+
+  // 4. If rooms are already grouped in Sonos app, select all members of the largest active group
+  const groupedRoom = rooms.find((r) => (r.groupSize || 1) > 1);
+  if (groupedRoom) {
+    selectedRoomUuids = new Set(
+      rooms.filter((r) => r.coordinatorUuid === groupedRoom.coordinatorUuid).map((r) => r.uuid)
+    );
+    return;
+  }
+
+  // 5. Default to first room
+  selectedRoomUuids = new Set([rooms[0].uuid]);
+}
+
 function renderMetadata() {
   const meta = extState?.casting && extState.metadata ? extState.metadata : tabMeta;
   if (!meta) return;
@@ -212,27 +299,32 @@ function renderMetadata() {
   }
 }
 
-function getSelectedGroup() {
-  return devices.find((d) => d.id === selectedGroupId) || devices[0] || null;
-}
-
-function syncVolumeFromGroup(group) {
-  if (!group) return;
-  const isCastingHere = extState?.casting && extState.targetGroup?.coordinatorIp === group.coordinatorIp;
+function syncVolumeFromSelection() {
+  const picked = getSelectedRooms();
+  if (picked.length === 0) return;
   const vol =
-    isCastingHere && typeof extState?.liveVolume === 'number'
+    extState?.casting && typeof extState?.liveVolume === 'number'
       ? extState.liveVolume
-      : typeof group.volume === 'number'
-        ? group.volume
-        : 30;
-  sonosMuted = isCastingHere && typeof extState?.liveMuted === 'boolean' ? extState.liveMuted : Boolean(group.muted);
+      : Math.round(picked.reduce((acc, r) => acc + (typeof r.volume === 'number' ? r.volume : 30), 0) / picked.length);
+  sonosMuted =
+    extState?.casting && typeof extState?.liveMuted === 'boolean'
+      ? extState.liveMuted
+      : picked.every((r) => Boolean(r.muted));
   setVolumeBar(vol, sonosMuted);
 }
 
-function renderDevices() {
+function renderRooms() {
   ui.deviceList.replaceChildren();
+  reconcileSelectedRooms();
 
-  if (devices.length === 0) {
+  const showMultiHeader = rooms.length > 1;
+  ui.speakersHeader.classList.toggle('hidden', !showMultiHeader);
+  if (showMultiHeader) {
+    const allChecked = selectedRoomUuids.size === rooms.length;
+    ui.selectAllBtn.textContent = allChecked ? 'All Selected' : 'Select All';
+  }
+
+  if (rooms.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
     empty.textContent = 'No Sonos speakers found. Add a speaker IP in Settings if on another VLAN.';
@@ -241,19 +333,12 @@ function renderDevices() {
     return;
   }
 
-  if (extState?.casting && extState.targetGroup) {
-    selectedGroupId = extState.targetGroup.id;
-  } else if (!selectedGroupId || !devices.some((d) => d.id === selectedGroupId)) {
-    const savedId = extState?.settings?.selectedGroupId;
-    selectedGroupId = savedId && devices.some((d) => d.id === savedId) ? savedId : devices[0].id;
-  }
-
-  for (const group of devices) {
-    const isSelected = group.id === selectedGroupId;
-    const isCastingHere = extState?.casting && extState.targetGroup?.coordinatorIp === group.coordinatorIp;
+  for (const room of rooms) {
+    const isSelected = selectedRoomUuids.has(room.uuid);
+    const isLiveHere = Boolean(extState?.casting && isSelected);
 
     const btn = document.createElement('button');
-    btn.className = `speaker-row${isSelected ? ' selected' : ''}${isCastingHere ? ' live' : ''}`;
+    btn.className = `speaker-row${isSelected ? ' selected' : ''}${isLiveHere ? ' live' : ''}`;
     btn.type = 'button';
 
     const glyph = document.createElement('span');
@@ -265,18 +350,18 @@ function renderDevices() {
 
     const nameEl = document.createElement('div');
     nameEl.className = 'speaker-name';
-    nameEl.textContent = group.name;
+    nameEl.textContent = room.name;
     textWrap.appendChild(nameEl);
 
-    if (isCastingHere) {
+    if (isLiveHere) {
       const subEl = document.createElement('div');
       subEl.className = 'speaker-sub';
       subEl.textContent = extState.paused ? 'Paused' : 'Playing from Firefox';
       textWrap.appendChild(subEl);
-    } else if (group.members.length > 1) {
+    } else if (extState?.casting) {
       const subEl = document.createElement('div');
       subEl.className = 'speaker-sub';
-      subEl.textContent = group.members.map((m) => m.name).join(' · ');
+      subEl.textContent = 'Tap to join group';
       textWrap.appendChild(subEl);
     }
 
@@ -286,25 +371,58 @@ function renderDevices() {
 
     btn.append(glyph, textWrap, check);
 
-    btn.addEventListener('click', () => {
-      selectedGroupId = group.id;
-      browser.runtime.sendMessage({ action: 'set_selected_group', groupId: group.id }).catch(() => {});
-      syncVolumeFromGroup(group);
-      renderDevices();
-      updateActionButtons();
-    });
-
+    btn.addEventListener('click', () => handleRoomToggle(room));
     ui.deviceList.appendChild(btn);
   }
 
-  const activeGroup = getSelectedGroup();
-  if (activeGroup) syncVolumeFromGroup(activeGroup);
+  syncVolumeFromSelection();
   updateActionButtons();
+}
+
+async function handleRoomToggle(room) {
+  if (roomToggleBusy) return;
+  const currentlySelected = selectedRoomUuids.has(room.uuid);
+
+  if (extState?.casting) {
+    // Live multi-room join / leave while casting!
+    roomToggleBusy = true;
+    showAlert('');
+    try {
+      const res = await browser.runtime.sendMessage({
+        action: 'toggle_live_room',
+        room,
+        include: !currentlySelected,
+      });
+      if (res?.error) {
+        showAlert(res.error, true);
+      } else if (res) {
+        extState = res;
+        rooms = normalizeRooms(extState.cachedRooms, extState.cachedGroups);
+        renderRooms();
+      }
+    } finally {
+      roomToggleBusy = false;
+    }
+    return;
+  }
+
+  // Before casting: toggle multi-select checkmark (keep at least 1 speaker checked)
+  if (currentlySelected) {
+    if (selectedRoomUuids.size <= 1) return;
+    selectedRoomUuids.delete(room.uuid);
+  } else {
+    selectedRoomUuids.add(room.uuid);
+  }
+
+  browser.runtime
+    .sendMessage({ action: 'set_selected_rooms', roomUuids: Array.from(selectedRoomUuids) })
+    .catch(() => {});
+  renderRooms();
 }
 
 function updateActionButtons() {
   const isCasting = Boolean(extState?.casting);
-  const hasDevice = Boolean(getSelectedGroup());
+  const picked = getSelectedRooms();
   const isRestricted = Boolean(tabMeta?.restricted);
   const castingDifferentTab =
     isCasting && activeTab && extState.tabId !== null && extState.tabId !== activeTab.id && !isRestricted;
@@ -323,9 +441,16 @@ function updateActionButtons() {
   } else {
     ui.castBtn.classList.remove('pill-stop');
     ui.castBtn.classList.add('pill-primary');
-    ui.castBtn.disabled = !hasDevice || isRestricted;
-    const target = getSelectedGroup();
-    ui.castBtnLabel.textContent = target ? `Cast to ${target.name}` : 'No Speaker Selected';
+    ui.castBtn.disabled = picked.length === 0 || isRestricted;
+    if (picked.length === 0) {
+      ui.castBtnLabel.textContent = 'Select a Speaker';
+    } else if (picked.length === 1) {
+      ui.castBtnLabel.textContent = `Cast to ${picked[0].name}`;
+    } else if (picked.length === rooms.length) {
+      ui.castBtnLabel.textContent = 'Cast to All Speakers';
+    } else {
+      ui.castBtnLabel.textContent = `Cast to ${picked.length} Speakers`;
+    }
   }
 }
 
@@ -442,9 +567,10 @@ async function loadAll(refreshDevices = false) {
   ui.offlineCard.classList.add('hidden');
   ui.mainControls.classList.remove('hidden');
 
-  if (Array.isArray(extState.cachedGroups) && extState.cachedGroups.length > 0) {
-    devices = extState.cachedGroups;
-    renderDevices();
+  const cached = normalizeRooms(extState.cachedRooms, extState.cachedGroups);
+  if (cached.length > 0) {
+    rooms = cached;
+    renderRooms();
   } else {
     updateActionButtons();
     const scanning = document.createElement('div');
@@ -457,11 +583,11 @@ async function loadAll(refreshDevices = false) {
     startLevelPolling();
   }
 
-  if (refreshDevices || devices.length === 0) {
+  if (refreshDevices || rooms.length === 0) {
     const disc = await browser.runtime.sendMessage({ action: 'discover_devices', refresh: true });
-    if (disc && Array.isArray(disc.groups)) {
-      devices = disc.groups;
-      renderDevices();
+    if (disc) {
+      rooms = normalizeRooms(disc.rooms, disc.groups);
+      renderRooms();
     }
   }
 
@@ -476,6 +602,40 @@ ui.retryBridgeBtn.addEventListener('click', () => loadAll(true));
 ui.settingsBtn.addEventListener('click', () => openSettingsSheet(true));
 ui.backBtn.addEventListener('click', () => openSettingsSheet(false));
 
+ui.selectAllBtn.addEventListener('click', async () => {
+  if (rooms.length === 0 || roomToggleBusy) return;
+  const allChecked = selectedRoomUuids.size === rooms.length;
+
+  if (extState?.casting) {
+    // Join all unjoined rooms live!
+    if (allChecked) return;
+    roomToggleBusy = true;
+    try {
+      for (const room of rooms) {
+        if (!selectedRoomUuids.has(room.uuid)) {
+          const res = await browser.runtime.sendMessage({
+            action: 'toggle_live_room',
+            room,
+            include: true,
+          });
+          if (res && !res.error) extState = res;
+        }
+      }
+      rooms = normalizeRooms(extState.cachedRooms, extState.cachedGroups);
+      renderRooms();
+    } finally {
+      roomToggleBusy = false;
+    }
+    return;
+  }
+
+  selectedRoomUuids = allChecked ? new Set([rooms[0].uuid]) : new Set(rooms.map((r) => r.uuid));
+  browser.runtime
+    .sendMessage({ action: 'set_selected_rooms', roomUuids: Array.from(selectedRoomUuids) })
+    .catch(() => {});
+  renderRooms();
+});
+
 ui.castBtn.addEventListener('click', async () => {
   showAlert('');
   ui.castBtn.disabled = true;
@@ -483,19 +643,19 @@ ui.castBtn.addEventListener('click', async () => {
   try {
     if (extState?.casting) {
       extState = await browser.runtime.sendMessage({ action: 'stop_cast' });
-      renderDevices();
+      renderRooms();
       updateActionButtons();
       return;
     }
 
-    const group = getSelectedGroup();
-    if (!group || !activeTab) return;
+    const picked = getSelectedRooms();
+    if (picked.length === 0 || !activeTab) return;
 
-    ui.castBtnLabel.textContent = 'Connecting…';
+    ui.castBtnLabel.textContent = picked.length > 1 ? 'Grouping & Connecting…' : 'Connecting…';
     const res = await browser.runtime.sendMessage({
       action: 'start_cast',
       tabId: activeTab.id,
-      group,
+      targetRooms: picked,
       quality: selectedQuality,
       muteLocalTab: ui.localMuteToggle.checked,
       frameSyncEnabled: ui.frameSyncToggle.checked,
@@ -510,7 +670,7 @@ ui.castBtn.addEventListener('click', async () => {
 
     extState = res;
     renderMetadata();
-    renderDevices();
+    renderRooms();
     updateSettingsUI();
     startLevelPolling();
   } catch (err) {
@@ -520,13 +680,13 @@ ui.castBtn.addEventListener('click', async () => {
 });
 
 ui.switchTabBtn.addEventListener('click', async () => {
-  const group = getSelectedGroup();
-  if (!group || !activeTab) return;
+  const picked = getSelectedRooms();
+  if (picked.length === 0 || !activeTab) return;
   ui.switchTabBtn.disabled = true;
   const res = await browser.runtime.sendMessage({
     action: 'start_cast',
     tabId: activeTab.id,
-    group,
+    targetRooms: picked,
     quality: selectedQuality,
     muteLocalTab: ui.localMuteToggle.checked,
     frameSyncEnabled: ui.frameSyncToggle.checked,
@@ -536,7 +696,7 @@ ui.switchTabBtn.addEventListener('click', async () => {
   if (res && !res.error) {
     extState = res;
     renderMetadata();
-    renderDevices();
+    renderRooms();
     updateSettingsUI();
     startLevelPolling();
   } else if (res?.error) {
@@ -549,7 +709,7 @@ ui.playPauseBtn.addEventListener('click', async () => {
   const res = await browser.runtime.sendMessage({ action: 'transport', command });
   if (res && !res.error) {
     extState = res;
-    renderDevices();
+    renderRooms();
     updateActionButtons();
     if (!extState.paused) startLevelPolling();
   }
@@ -559,14 +719,15 @@ ui.volumeSlider.addEventListener('input', () => {
   const vol = Number(ui.volumeSlider.value);
   sonosMuted = false;
   setVolumeBar(vol, false);
-  const group = getSelectedGroup();
-  if (group) group.volume = vol;
+  const picked = getSelectedRooms();
+  for (const r of picked) r.volume = vol;
 
   clearTimeout(volumeDebounce);
   volumeDebounce = setTimeout(() => {
     browser.runtime.sendMessage({
       action: 'set_volume',
-      coordinatorIp: group?.coordinatorIp,
+      coordinatorIp: extState?.casting ? extState.targetGroup?.coordinatorIp : picked[0]?.coordinatorIp,
+      targetIps: picked.map((r) => r.ip),
       volume: vol,
       muted: false,
     });
@@ -576,10 +737,11 @@ ui.volumeSlider.addEventListener('input', () => {
 ui.sonosMuteBtn.addEventListener('click', async () => {
   sonosMuted = !sonosMuted;
   setVolumeBar(Number(ui.volumeSlider.value), sonosMuted);
-  const group = getSelectedGroup();
+  const picked = getSelectedRooms();
   await browser.runtime.sendMessage({
     action: 'set_volume',
-    coordinatorIp: group?.coordinatorIp,
+    coordinatorIp: extState?.casting ? extState.targetGroup?.coordinatorIp : picked[0]?.coordinatorIp,
+    targetIps: picked.map((r) => r.ip),
     muted: sonosMuted,
   });
 });
@@ -676,6 +838,7 @@ ui.manualIpForm.addEventListener('submit', async (e) => {
 
 ui.resetBtn.addEventListener('click', async () => {
   await browser.runtime.sendMessage({ action: 'reset_all' });
+  selectedRoomUuids.clear();
   await loadAll(true);
   openSettingsSheet(false);
 });
