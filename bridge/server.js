@@ -254,7 +254,7 @@ export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {
         const lanIp = getLocalLanIp(state.targetGroup?.coordinatorIp);
         return sendJson(res, 200, {
           ok: true,
-          version: '1.2.0',
+          version: '1.2.1',
           lanIp,
           allLanIps: getAllLocalLanIps(),
           port: server.address()?.port || port,
@@ -379,9 +379,12 @@ export function createBridgeServer({ port = DEFAULT_PORT, host = '0.0.0.0' } = {
           const joinTargets = targetRooms.filter((r) => r.uuid !== coordinatorUuid);
           if (joinTargets.length > 0 && coordinatorUuid) {
             await Promise.all(
-              joinTargets.map((r) => sonos.joinGroup(r.ip, coordinatorUuid).catch(() => {}))
+              joinTargets.map(async (r) => {
+                await sonos.endDirectControlSession(r.ip).catch(() => {});
+                await sonos.joinGroup(r.ip, coordinatorUuid).catch(() => {});
+              })
             );
-            await new Promise((r) => setTimeout(r, 220));
+            await new Promise((r) => setTimeout(r, 250));
           }
         }
 

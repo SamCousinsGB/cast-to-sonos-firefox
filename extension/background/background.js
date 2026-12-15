@@ -46,6 +46,7 @@ const state = {
   audioTransport: 'ws', // 'ws' or 'http' fallback
   httpPcmQueue: [],
   httpFlushTimer: null,
+  nativePort: null,
   activePorts: new Set(),
   activeAudioPort: null,
   activeAudioPortLastSoundAt: 0,
@@ -200,16 +201,48 @@ async function bridgeFetch(path, options = {}) {
   return data;
 }
 
-async function tryAutoLaunchBridgeViaNativeHost() {
-  try {
-    const resp = await browser.runtime.sendNativeMessage(NATIVE_HOST_NAME, {
-      command: 'ensure_running',
-    });
-    return Boolean(resp && resp.ok);
-  } catch {
-    // Native host not installed (user runs start-bridge.bat manually) — completely fine
-    return false;
-  }
+function tryAutoLaunchBridgeViaNativeHost() {
+  return new Promise((resolve) => {
+    try {
+      if (!state.nativePort) {
+        const port = browser.runtime.connectNative(NATIVE_HOST_NAME);
+        state.nativePort = port;
+        port.onDisconnect.addListener(() => {
+          if (state.nativePort === port) state.nativePort = null;
+        });
+      }
+
+      const port = state.nativePort;
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        port.onMessage.removeListener(onMsg);
+        resolve(ok);
+      };
+
+      const onMsg = (resp) => {
+        // If another bridge was already running independently, we don't need to hold the native host open
+        if (resp?.alreadyRunning && !resp?.inProcess) {
+          try {
+            port.disconnect();
+          } catch {
+            // ignore
+          }
+          if (state.nativePort === port) state.nativePort = null;
+        }
+        done(Boolean(resp && resp.ok));
+      };
+
+      const timer = setTimeout(() => done(false), 3500);
+      port.onMessage.addListener(onMsg);
+      port.postMessage({ command: 'ensure_running' });
+    } catch {
+      // Native host not installed (user runs start-bridge.bat manually)
+      resolve(false);
+    }
+  });
 }
 
 async function checkBridgeHealth(allowNativeLaunch = true) {
